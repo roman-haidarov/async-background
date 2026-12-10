@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.2
+
+### Changed
+
+- Reduce allocations in job execution and option normalization.
+- Reuse Unix socket connections with thread-safe initialization and automatic reconnection.
+- Improve worker shutdown and socket cleanup.
+- Remove redundant SQLite statement resets and retry lease queries.
+
 ## 1.1.1
 
 ### Fixed

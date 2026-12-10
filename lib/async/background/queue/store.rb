@@ -150,10 +150,10 @@ module Async
           ensure_connection
 
           transaction do
-            stored_options = stored_options_for(job_id, claim_token)
-            next unless lease_alive?(job_id, claim_token)
+            state = retry_state(job_id, claim_token)
+            next unless state
 
-            policy = retry_policy(stored_options, fallback_options)
+            policy = retry_policy(load_options(state.first), fallback_options)
             if policy_retries?(policy)
               retry_job!(job_id, claim_token, policy, error_class, error_message)
             else
@@ -264,12 +264,11 @@ module Async
           }
         end
 
-        def stored_options_for(job_id, claim_token)
-          row = stepped(@retry_state_stmt) do |statement|
+        def retry_state(job_id, claim_token)
+          stepped(@retry_state_stmt) do |statement|
             statement.bind_param(1, job_id)
             statement.bind_param(2, claim_token)
           end
-          load_options(row&.first)
         end
 
         def retry_policy(stored_options, fallback_options)
@@ -320,13 +319,6 @@ module Async
           string.length > ERROR_MESSAGE_MAX_LEN ? string.byteslice(0, ERROR_MESSAGE_MAX_LEN) : string
         end
 
-        def lease_alive?(job_id, claim_token)
-          !stepped(@lease_check_stmt) do |statement|
-            statement.bind_param(1, job_id)
-            statement.bind_param(2, claim_token)
-          end.nil?
-        end
-
         def transaction
           stepped(@begin_stmt)
           result = yield
@@ -342,7 +334,6 @@ module Async
         end
 
         def stepped(statement)
-          statement.reset!
           yield statement if block_given?
           statement.step
         ensure
@@ -379,7 +370,6 @@ module Async
           :@complete_stmt => SQL::COMPLETE_JOB,
           :@fail_stmt => SQL::FAIL_JOB,
           :@retry_state_stmt => SQL::RETRY_STATE,
-          :@lease_check_stmt => SQL::LEASE_ALIVE,
           :@retry_stmt => SQL::RETRY_JOB,
           :@requeue_stmt => SQL::RECOVER_WORKER,
           :@cleanup_done_stmt => SQL::CLEANUP_DONE,

@@ -3,13 +3,7 @@
 module Async
   module Background
     class Runner
-      # Queue-only lifecycle. Keeping it separate from recurring scheduling makes
-      # the different delivery guarantees visible without adding runtime objects.
       module QueueExecution
-        QueueRun = Data.define(:job, :class_name, :claim_token, :options, :started_at, :job_class)
-        QueueFailure = Data.define(:job, :options, :message, :error, :duration, :timeout, :backtrace)
-        private_constant :QueueRun, :QueueFailure
-
         private
 
         def setup_queue(queue_socket_dir, queue_db_path, queue_mmap)
@@ -71,57 +65,30 @@ module Async
         end
 
         def run_queue_job(job_task, job)
-          context = QueueRun.new(job, job[:class_name], job[:claim_token], nil, nil, nil)
-          context = resolve_queue_run(context)
-          metrics_started = false
-          metrics_started = start_queue_metrics(context)
-          return unless metrics_started
+          class_name = job[:class_name]
+          job_class = resolve_job_class(class_name)
+          options = parse_job_options(job[:options])
+          return unless start_queue_job!(job, class_name)
 
-          context = context.with(started_at: monotonic_now)
-          perform_queue_run(job_task, context)
-          complete_queue_job!(context)
+          metrics.job_started(nil)
+          metrics_started = true
+          started_at = monotonic_now
+          job_task.with_timeout(options.timeout) { job_class.perform_now(*job[:args]) }
+          complete_queue_job!(job, class_name, monotonic_now - started_at)
         rescue ConfigError => e
-          record_invalid_queue_job!(context, e)
+          record_invalid_queue_job!(job, class_name, e)
         rescue Runtime::TimeoutError => e
-          handle_queue_failure(queue_failure(context, e, timeout: true))
+          handle_queue_failure(job, options, e, started_at, timeout: true)
         rescue StandardError => e
-          handle_queue_failure(queue_failure(context, e, timeout: false))
+          handle_queue_failure(job, options, e, started_at, timeout: false)
         ensure
           metrics.job_stopped(nil) if metrics_started
         end
 
-        def resolve_queue_run(context)
-          job, class_name, = context.deconstruct
-          job_class = resolve_job_class(class_name)
-          options = parse_job_options(job[:options])
-          context.with(options: options, job_class: job_class)
-        end
-
-        def start_queue_metrics(context)
-          job, class_name, claim_token, = context.deconstruct
-          return false unless start_queue_job!(job, class_name, claim_token)
-
-          metrics.job_started(nil)
-          true
-        end
-
-        def perform_queue_run(job_task, context)
-          job, _class_name, _claim_token, options, _started_at, job_class = context.deconstruct
-          job_task.with_timeout(options.timeout) do
-            job_class.perform_now(*job[:args])
-          end
-        end
-
-        def queue_failure(context, error, timeout:)
-          job, _class_name, _claim_token, options, started_at = context.deconstruct
+        def handle_queue_failure(job, options, error, started_at, timeout:)
+          class_name = job[:class_name]
           message = timeout ? "timed out after #{options&.timeout}s" : "#{error.class} #{error.message}"
           duration = started_at && (monotonic_now - started_at)
-          QueueFailure.new(job, options, message, error, duration, timeout, timeout ? nil : error.backtrace)
-        end
-
-        def handle_queue_failure(failure)
-          job, options, message, error, duration, timeout, backtrace = failure.deconstruct
-          class_name = job[:class_name]
           result = @queue_store.retry_or_fail(
             job[:id],
             claim_token: job[:claim_token],
@@ -136,12 +103,15 @@ module Async
           if result == :retried
             log_queue_retry(job, class_name, message, options)
           else
-            log_queue_failure(class_name, message, backtrace)
+            log_queue_failure(class_name, message, timeout ? nil : error.backtrace)
           end
         end
 
         def parse_job_options(raw)
-          Job::Options.new(**(raw || {}))
+          raw ||= Job::EMPTY_OPTIONS
+          return Job::DEFAULT_OPTIONS if raw.is_a?(Hash) && raw.empty?
+
+          Job::Options.new(**raw)
         rescue ArgumentError, TypeError => e
           raise ConfigError, "invalid queue options: #{e.message}"
         end
@@ -175,8 +145,8 @@ module Async
           end
         end
 
-        def start_queue_job!(job, class_name, claim_token)
-          return true if @queue_store.mark_started!(job[:id], claim_token: claim_token)
+        def start_queue_job!(job, class_name)
+          return true if @queue_store.mark_started!(job[:id], claim_token: job[:claim_token])
 
           logger.warn('Async::Background') do
             "queue(#{class_name}): lost lease before start for job #{job[:id]}, ignored"
@@ -184,10 +154,8 @@ module Async
           false
         end
 
-        def complete_queue_job!(context)
-          job, class_name, claim_token, _options, started_at = context.deconstruct
-          duration = monotonic_now - started_at
-          if @queue_store.complete(job[:id], claim_token: claim_token, duration_ms: duration_ms(duration))
+        def complete_queue_job!(job, class_name, duration)
+          if @queue_store.complete(job[:id], claim_token: job[:claim_token], duration_ms: duration_ms(duration))
             metrics.job_succeeded(nil, duration)
             logger.info('Async::Background') do
               "queue(#{class_name}): completed in #{duration.round(2)}s"
@@ -199,11 +167,10 @@ module Async
           end
         end
 
-        def record_invalid_queue_job!(context, error)
-          job, class_name, claim_token, = context.deconstruct
+        def record_invalid_queue_job!(job, class_name, error)
           recorded = @queue_store.fail(
             job[:id],
-            claim_token: claim_token,
+            claim_token: job[:claim_token],
             error_class: error.class,
             error_message: error.message
           )

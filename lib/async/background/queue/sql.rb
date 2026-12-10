@@ -107,12 +107,6 @@ module Async
           WHERE id = ? AND claim_token = ? AND status = 'running'
         SQL
 
-        LEASE_ALIVE = <<~SQL
-          SELECT 1
-          FROM jobs
-          WHERE id = ? AND claim_token = ? AND status = 'running'
-        SQL
-
         RETRY_JOB = <<~SQL
           UPDATE jobs
           SET    status             = 'pending',

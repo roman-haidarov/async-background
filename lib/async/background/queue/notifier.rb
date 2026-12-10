@@ -29,9 +29,7 @@ module Async
         def notify
           @writer.write_nonblock("\x01")
         rescue *WRITE_DROPPED
-          # All write failures are non-fatal: the job is already in the
-          # store, and missing one wake-up only delays pickup by at most
-          # one poll interval.
+          nil
         end
 
         alias notify_all notify
