@@ -8,19 +8,17 @@ module Async
       BACKOFFS        = %i[fixed linear exponential].freeze
       DEFAULT_JITTER_FOR = { fixed: 0.0, linear: 0.0, exponential: 0.5 }.freeze
 
-      NormalizedOptions = Data.define(:timeout, :retries, :retry_delay, :backoff, :attempt, :jitter)
-      private_constant :NormalizedOptions
-
       Options = Data.define(:timeout, :retry, :retry_delay, :backoff, :attempt, :jitter) do
-        def initialize(timeout: DEFAULT_TIMEOUT, retry: 0, retry_delay: nil, backoff: :fixed, attempt: nil, jitter: nil)
-          retries = Integer(binding.local_variable_get(:retry) || 0)
-          settings = NormalizedOptions.new(
-            Integer(timeout), retries, retry_delay.nil? ? nil : Float(retry_delay), backoff.to_sym,
-            attempt.nil? ? nil : Integer(attempt), jitter.nil? ? nil : Float(jitter)
-          )
-          validate_options!(settings)
-          super(timeout: settings.timeout, retry: settings.retries, retry_delay: settings.retry_delay,
-                backoff: settings.backoff, attempt: settings.attempt, jitter: settings.jitter)
+        def initialize(timeout: DEFAULT_TIMEOUT, retry_delay: nil, backoff: :fixed, attempt: nil, jitter: nil, **rest)
+          retries = Integer(extract_retry(rest) || 0)
+          timeout = Integer(timeout)
+          retry_delay = Float(retry_delay) unless retry_delay.nil?
+          backoff = backoff.to_sym
+          attempt = Integer(attempt) unless attempt.nil?
+          jitter = Float(jitter) unless jitter.nil?
+          validate_options!(timeout, retries, retry_delay, backoff, attempt, jitter)
+          super(timeout: timeout, retry: retries, retry_delay: retry_delay,
+                backoff: backoff, attempt: attempt, jitter: jitter)
         end
 
         def retry?          = self.retry.positive?
@@ -37,13 +35,20 @@ module Async
 
         private
 
-        def validate_options!(settings)
-          validate_timeout!(settings.timeout)
-          validate_retry_count!(settings.retries)
-          validate_attempt!(settings.attempt)
-          validate_backoff!(settings.backoff)
-          validate_retry_delay!(settings)
-          validate_jitter!(settings.jitter)
+        def extract_retry(rest)
+          value = rest.delete(:retry)
+          return value if rest.empty?
+
+          raise ArgumentError, "unknown keyword#{'s' if rest.size > 1}: #{rest.keys.map(&:inspect).join(', ')}"
+        end
+
+        def validate_options!(timeout, retries, retry_delay, backoff, attempt, jitter)
+          validate_timeout!(timeout)
+          validate_retry_count!(retries)
+          validate_attempt!(attempt)
+          validate_backoff!(backoff)
+          validate_retry_delay!(retries, retry_delay)
+          validate_jitter!(jitter)
         end
 
         def validate_timeout!(timeout)
@@ -62,11 +67,11 @@ module Async
           raise ArgumentError, "backoff must be one of #{BACKOFFS.inspect}" unless BACKOFFS.include?(backoff)
         end
 
-        def validate_retry_delay!(settings)
-          return unless settings.retries.positive?
+        def validate_retry_delay!(retries, retry_delay)
+          return unless retries.positive?
 
-          raise ArgumentError, 'retry_delay is required when retry > 0' if settings.retry_delay.nil?
-          raise ArgumentError, 'retry_delay must be > 0' unless settings.retry_delay.positive?
+          raise ArgumentError, 'retry_delay is required when retry > 0' if retry_delay.nil?
+          raise ArgumentError, 'retry_delay must be > 0' unless retry_delay.positive?
         end
 
         def validate_jitter!(jitter)
@@ -87,6 +92,8 @@ module Async
           factor.zero? ? base : base * (1 + rng.rand * factor)
         end
       end
+
+      DEFAULT_OPTIONS = Options.new
 
       def self.included(base)
         base.extend(ClassMethods)

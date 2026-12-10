@@ -26,6 +26,8 @@ module Async
           @total_workers = total_workers
           @paths = build_paths
           @dead_until = Array.new([@total_workers, 0].max, 0.0)
+          @sockets = Array.new(@dead_until.size)
+          @sockets_lock = Thread::Mutex.new
           @cursor = 0
         end
 
@@ -41,6 +43,16 @@ module Async
           end
 
           false
+        end
+
+        def close
+          sockets = @sockets_lock.synchronize { @sockets.compact.tap { @sockets.fill(nil) } }
+          sockets.each do |socket|
+            socket.close
+          rescue IOError
+            nil
+          end
+          nil
         end
 
         private
@@ -60,19 +72,10 @@ module Async
         def notify_one(index, now)
           return false if @dead_until[index] > now
 
-          socket = UNIXSocket.new(@paths[index])
-          begin
-            socket.write_nonblock(WAKE_BYTE)
-          ensure
-            begin
-              socket.close
-            rescue StandardError
-              nil
-            end
-          end
-          true
-        rescue IO::WaitWritable
-          true
+          socket = @sockets[index]
+          return true if socket && wake?(index, socket)
+
+          wake!(index, connect(index))
         rescue *UNAVAILABLE
           mark_dead(index, now)
           false
@@ -86,6 +89,36 @@ module Async
             nil
           end
           false
+        end
+
+        def connect(index)
+          socket = UNIXSocket.new(@paths[index])
+          published = @sockets_lock.synchronize { @sockets[index] ||= socket }
+          socket.close unless published.equal?(socket)
+          published
+        end
+
+        def wake?(index, socket)
+          wake!(index, socket)
+        rescue IOError, SystemCallError
+          false
+        end
+
+        def wake!(index, socket)
+          socket.write_nonblock(WAKE_BYTE)
+          true
+        rescue IO::WaitWritable
+          true
+        rescue StandardError
+          disconnect(index, socket)
+          raise
+        end
+
+        def disconnect(index, socket)
+          @sockets_lock.synchronize { @sockets[index] = nil if @sockets[index].equal?(socket) }
+          socket.close
+        rescue IOError
+          nil
         end
 
         def mark_dead(index, now)

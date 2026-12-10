@@ -53,6 +53,7 @@ module Async
           @notification.signal_all
           hang_up_clients
           stop_clients
+          close_clients
 
           begin
             @server&.close
@@ -142,6 +143,16 @@ module Async
 
         def hang_up_clients
           @sockets.each_key do |socket|
+            socket.shutdown(Socket::SHUT_RDWR)
+          rescue StandardError
+            nil
+          end
+        end
+
+        def close_clients
+          sockets = @sockets.keys
+          @sockets.clear
+          sockets.each do |socket|
             socket.close
           rescue StandardError
             nil

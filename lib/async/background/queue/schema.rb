@@ -146,7 +146,7 @@ module Async
           begin
             db.execute(SQL.busy_timeout(original_timeout)) if defined?(original_timeout)
           rescue StandardError
-            # Restoring a connection option must not hide the migration exception.
+            nil
           end
         end
 

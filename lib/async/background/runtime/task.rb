@@ -27,9 +27,7 @@ module Async
           raise Error, 'task already started' if @fiber || @done
 
           @scheduler = Runtime.scheduler!
-          takes_task = !block.arity.zero?
-
-          scheduled = Fiber.schedule { run_scheduled_task { takes_task ? yield(self) : yield } }
+          scheduled = Fiber.schedule { run_scheduled_task(block) }
 
           @fiber ||= scheduled if scheduled.is_a?(Fiber)
           self
@@ -79,21 +77,16 @@ module Async
 
         private
 
-        def run_scheduled_task
-          adopt_fiber(Fiber.current)
+        def run_scheduled_task(block)
           previous = Runtime.current_task
           Runtime.current_task = self
-          complete(yield, nil)
+          complete(block.arity.zero? ? block.call : block.call(self), nil)
         rescue Cancel
           complete(nil, nil)
         rescue Exception => e # rubocop:disable Lint/RescueException
           complete(nil, e)
         ensure
           Runtime.current_task = previous
-        end
-
-        def adopt_fiber(fiber)
-          @adopt_fiber ||= fiber
         end
 
         def interrupt_fiber

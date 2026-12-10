@@ -322,4 +322,62 @@ RSpec.describe 'Async::Background::Runner#run_queue_job', type: :unit do
       runner.send(:run_queue_job, passthrough_task, job_hash(id: 3, class_name: 'RunQueueJobSpec_Raises'))
     end
   end
+
+  describe 'stored options of an unexpected type' do
+    [42, [], ''].each do |raw|
+      it "fails the job via Store#fail for #{raw.inspect}" do
+        expect(mock_store).to receive(:fail).
+          with(700, claim_token: 'tok-700', error_class: Async::Background::ConfigError,
+                    error_message: /invalid queue options/).and_return(true)
+        expect(mock_store).not_to receive(:retry_or_fail)
+
+        expect {
+          runner.send(:run_queue_job, passthrough_task,
+                      job_hash(id: 700, class_name: 'RunQueueJobSpec_Ok', options: raw))
+        }.not_to raise_error
+      end
+    end
+
+    [nil, false].each do |raw|
+      it "runs with default options for #{raw.inspect}" do
+        expect(mock_store).to receive(:complete).and_return(true)
+
+        runner.send(:run_queue_job, passthrough_task,
+                    job_hash(id: 701, class_name: 'RunQueueJobSpec_Ok', args: ['x'], options: raw))
+
+        expect(RunQueueJobSpec_Ok.captured_args).to eq([['x']])
+      end
+    end
+  end
+
+  describe 'job class lookup' do
+    after { Object.send(:remove_const, :RunQueueJobSpec_Reloaded) if defined?(::RunQueueJobSpec_Reloaded) }
+
+    it 'resolves the current constant for every job' do
+      calls = []
+      allow(mock_store).to receive(:complete).and_return(true)
+      define_job = lambda do |version|
+        Object.send(:remove_const, :RunQueueJobSpec_Reloaded) if defined?(::RunQueueJobSpec_Reloaded)
+        Object.const_set(:RunQueueJobSpec_Reloaded, Class.new do
+          include Async::Background::Job
+          define_method(:perform) { |*| calls << version }
+        end)
+      end
+
+      define_job.call(:v1)
+      runner.send(:run_queue_job, passthrough_task, job_hash(id: 1, class_name: 'RunQueueJobSpec_Reloaded'))
+      define_job.call(:v2)
+      runner.send(:run_queue_job, passthrough_task, job_hash(id: 2, class_name: 'RunQueueJobSpec_Reloaded'))
+
+      expect(calls).to eq(%i[v1 v2])
+    end
+  end
+
+  it 'does not stop metrics that failed to start' do
+    allow(runner.metrics).to receive(:job_started).and_raise(StandardError, 'metrics down')
+    allow(mock_store).to receive(:retry_or_fail).and_return(:failed)
+    expect(runner.metrics).not_to receive(:job_stopped)
+
+    runner.send(:run_queue_job, passthrough_task, job_hash(id: 9, class_name: 'RunQueueJobSpec_Ok'))
+  end
 end

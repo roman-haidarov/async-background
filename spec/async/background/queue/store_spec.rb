@@ -205,6 +205,13 @@ RSpec.describe Async::Background::Queue::Store, type: :unit do
         expect(job[:claim_token].length).to be >= 16
       end
 
+      it 'returns mutable options when none were stored' do
+        job = store.fetch(worker_id)
+
+        job[:options][:timeout] = 30
+        expect(job[:options]).to eq(timeout: 30)
+      end
+
       it 'marks job as running, locks it, and persists claim_token' do
         job = store.fetch(worker_id)
 
